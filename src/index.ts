@@ -8,14 +8,16 @@
 //   所以本插件对服务取用一律「取不到就明确抛错」，宁可装载失败也不要静默。
 
 import type { Context } from '@deepseek-ai/cordis'
+import { stat } from 'node:fs/promises'
 import { Config, KNOWN_KEYS, resolveConfig, type ChatSearchConfig } from './config.ts'
 import { renderTranscripts } from './format.ts'
+import { buildMtimeIndex, requireSessionPersistence } from './persistence.ts'
 import { scanChatHistory } from './scan.ts'
 import { requireSessionQuery } from './session-query.ts'
 import { resolveWindow, WindowError } from './window.ts'
 
 export const name = 'dsh-chat-search'
-export const inject = ['tools', 'sessionQuery']
+export const inject = ['tools', 'sessionQuery', 'sessionPersistence']
 export { Config }
 
 const DEFAULT_LIMIT = 200
@@ -39,7 +41,9 @@ interface ChatSearchArgs {
   start?: string
   end?: string
   session_id?: string
+  offset?: number
   limit?: number
+  full_text?: boolean
 }
 
 function assertPositive(name: string, value: number | undefined): void {
@@ -55,9 +59,10 @@ export function apply(ctx: Context, rawConfig?: Partial<ChatSearchConfig> | null
 
   const tools = (ctx as unknown as { tools?: ToolsService }).tools
   if (tools === undefined || typeof tools.register !== 'function') {
-    throw new Error(`[${name}] ctx.tools 不可用：inject 白名单声明（['tools','sessionQuery']）与服务实际名称不一致`)
+    throw new Error(`[${name}] ctx.tools 不可用：inject 白名单声明（${inject.join(',')}）与服务实际名称不一致`)
   }
   const sessionQuery = requireSessionQuery(ctx)
+  const sessionPersistence = requireSessionPersistence(ctx)
 
   tools.register({
     name: 'chat_search',
@@ -72,7 +77,18 @@ export function apply(ctx: Context, rawConfig?: Partial<ChatSearchConfig> | null
         start: { type: 'string', description: 'Window start: YYYY-MM-DD or YYYY-MM-DD HH:mm, interpreted in the configured timezone; ISO strings with an offset are taken as-is.' },
         end: { type: 'string', description: 'Window end (exclusive), same formats as start. Defaults to now.' },
         session_id: { type: 'string', description: 'Only include sessions whose id contains this substring.' },
+        offset: {
+          type: 'number',
+          description: '1-based message index to start from (default 1). Messages from all sessions are flattened in '
+            + 'transcript order before counting. Use the offset printed in the footer to read the next page; '
+            + 'only valid within the same time window, so repeat start/end when continuing.',
+        },
         limit: { type: 'number', description: `Maximum number of messages to print (default ${DEFAULT_LIMIT}).` },
+        full_text: {
+          type: 'boolean',
+          description: 'Return complete message text instead of truncating each message (default false). '
+            + 'Use only when the exact wording matters; long replies will consume much more context.',
+        },
       },
     },
     // 所有 tool 输出统一纯文本：模型不必二次解析结构化结果
@@ -93,26 +109,39 @@ export function apply(ctx: Context, rawConfig?: Partial<ChatSearchConfig> | null
       const args = (rawArgs ?? {}) as ChatSearchArgs
       if (typeof args.hours !== 'undefined') assertPositive('hours', args.hours)
       if (typeof args.limit !== 'undefined') assertPositive('limit', args.limit)
+      if (typeof args.offset !== 'undefined') {
+        if (!Number.isSafeInteger(args.offset) || args.offset < 1) {
+          throw new WindowError(`offset 必须是正整数，收到：${String(args.offset)}`)
+        }
+      }
       if (args.session_id !== undefined && (typeof args.session_id !== 'string' || args.session_id.trim() === '')) {
         throw new WindowError('session_id 给了就必须是非空字符串')
+      }
+      if (args.full_text !== undefined && typeof args.full_text !== 'boolean') {
+        throw new WindowError(`full_text 必须是布尔值，收到：${String(args.full_text)}`)
       }
       const explicitWindow = args.start !== undefined || args.end !== undefined
       const window = resolveWindow(args, config.timezone, config.defaultHours)
       const limit = Math.min(Math.floor(args.limit ?? DEFAULT_LIMIT), config.maxLimit)
+      // mtime 剪枝索引：拿不到或不支持的会话不进索引，扫描阶段退化为全读
+      const mtimeOf = await buildMtimeIndex(sessionPersistence, { stat })
       const result = await scanChatHistory(sessionQuery, {
         since: window.since,
         until: window.until,
         ...(args.session_id !== undefined ? { sessionId: args.session_id } : {}),
+        mtimeOf,
       })
       log(`chat_search：窗口 ${new Date(window.since).toISOString()} → ${new Date(window.until).toISOString()}，`
-        + `命中 ${result.sessions.length} 个会话，跳过 ${result.skipped.length} 个`)
+        + `mtime 剪枝 ${result.pruned} 个会话，命中 ${result.sessions.length} 个，跳过 ${result.skipped.length} 个`)
       return renderTranscripts(result, {
         timezone: config.timezone,
         limit,
+        offset: args.offset ?? 1,
         since: window.since,
         until: window.until,
         hours: args.hours ?? config.defaultHours,
         explicitWindow,
+        maxMessageLength: args.full_text === true ? null : config.maxMessageLength,
       })
     },
   })

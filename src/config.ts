@@ -11,16 +11,22 @@ export interface ChatSearchConfig {
   defaultHours: number
   /** 单次调用允许输出的最大消息条数上限（limit 入参会被夹到它以内）。 */
   maxLimit: number
+  /** 单条消息最长输出码点数（emoji 等算一个）；超出截断并带原文总长标记。 */
+  maxMessageLength: number
 }
+
+/** 单条消息默认上限：够判断「这条在讲什么」，又不至于让长回复淹没整窗。 */
+export const DEFAULT_MAX_MESSAGE_LENGTH = 500
 
 export const Config: z<ChatSearchConfig> = z.object({
   timezone: z.string().default('Asia/Shanghai'),
   defaultHours: z.number().step(1).min(1).default(24),
   maxLimit: z.number().step(1).min(1).default(2000),
+  maxMessageLength: z.number().step(1).min(1).default(DEFAULT_MAX_MESSAGE_LENGTH),
 })
 
 /** 已知键（schemastery 的 Schema 类型不暴露 properties，故显式列出）。 */
-export const KNOWN_KEYS = ['timezone', 'defaultHours', 'maxLimit'] as const
+export const KNOWN_KEYS = ['timezone', 'defaultHours', 'maxLimit', 'maxMessageLength'] as const
 
 /** schemastery 标准校验的同步封装：默认值填充 + 带路径报错；不支持异步校验。 */
 export function resolveConfig<T>(schema: z<T>, raw: unknown, plugin: string): T {

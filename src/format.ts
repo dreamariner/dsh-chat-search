@@ -3,8 +3,17 @@
 
 import type { ScanResult } from './scan.ts'
 
-/** 单条消息的最长输出字符数，超出截断加省略号（防长回复淹没窗口）。 */
-export const MESSAGE_MAX_LENGTH = 500
+/**
+ * 按码点截断（不用 slice 切 UTF-16 码元：emoji 等增补平面字符占两个码元，
+ * 切在边界上会留下孤立代理项，渲染成 U+FFFD）。
+ *
+ * 截断标记带原文总长：模型据此判断信息缺口有多大、要不要回原会话读全文。
+ */
+export function truncateText(text: string, maxLength: number): { text: string; truncated: boolean; total: number } {
+  const chars = Array.from(text)
+  if (chars.length <= maxLength) return { text, truncated: false, total: chars.length }
+  return { text: chars.slice(0, maxLength).join(''), truncated: true, total: chars.length }
+}
 
 /** 按配置时区把 epoch 毫秒渲染成 YYYY-MM-DD HH:mm。 */
 export function formatFull(ts: number, timezone: string): string {
@@ -29,39 +38,61 @@ export interface RenderOptions {
   timezone: string
   /** 最大输出消息条数。 */
   limit: number
+  /** 1 基起始消息序号（窗口内全部会话按输出顺序展平计数）。 */
+  offset: number
   since: number
   until: number
   /** 实际生效的滚动时长（小时），空窗口提示里用到。 */
   hours: number
   /** 窗口是否由 start/end 显式给定（决定空窗口提示的措辞）。 */
   explicitWindow: boolean
+  /** 单条消息最长输出码点数；`null` 表示不截断（full_text）。 */
+  maxMessageLength: number | null
 }
 
 export function renderTranscripts(result: ScanResult, opts: RenderOptions): string {
-  if (result.sessions.length === 0) {
+  const total = result.sessions.reduce((n, s) => n + s.messages.length, 0)
+  if (total === 0) {
     const empty = opts.explicitWindow
       ? `No conversations between ${formatFull(opts.since, opts.timezone)} and ${formatFull(opts.until, opts.timezone)}.`
       : `No conversations in the last ${opts.hours} hours.`
     return appendSkipped(empty, result)
   }
-
-  const lines: string[] = []
-  let printed = 0
-  let capped = false
-  for (const session of result.sessions) {
-    lines.push('', `===== ${session.id} (${session.messages.length} messages, since ${formatFull(session.messages[0].ts, opts.timezone)}) =====`)
-    for (const msg of session.messages) {
-      if (printed >= opts.limit) {
-        capped = true
-        break
-      }
-      const text = msg.text.length > MESSAGE_MAX_LENGTH ? msg.text.slice(0, MESSAGE_MAX_LENGTH) + '…' : msg.text
-      lines.push(`[${formatHM(msg.ts, opts.timezone)}] ${msg.role}: ${text}`)
-      printed++
-    }
-    if (capped) break
+  if (opts.offset > total) {
+    throw new Error(`offset 超出范围：窗口内共 ${total} 条消息，收到 ${opts.offset}`)
   }
-  if (capped) lines.push(`… (truncated at ${opts.limit} messages)`)
+  const from = opts.offset - 1
+  const to = Math.min(from + opts.limit, total)
+  const lines: string[] = []
+  let cursor = 0
+  for (const session of result.sessions) {
+    const sessionStart = cursor
+    cursor += session.messages.length
+    if (cursor <= from || sessionStart >= to) continue
+    const begin = Math.max(0, from - sessionStart)
+    const end = Math.min(session.messages.length, to - sessionStart)
+    const part = session.messages.slice(begin, end)
+    // 分页可能把会话切成两半：头部要交代本页展示的是哪一段
+    const rangeLabel = part.length === session.messages.length
+      ? `${session.messages.length} messages`
+      : `messages ${begin + 1}-${end} of ${session.messages.length}`
+    lines.push('', `===== ${session.id} (${rangeLabel}, since ${formatFull(session.messages[0].ts, opts.timezone)}) =====`)
+    for (const msg of part) {
+      let text = msg.text
+      if (opts.maxMessageLength !== null) {
+        const cut = truncateText(msg.text, opts.maxMessageLength)
+        if (cut.truncated) {
+          // 标记带原文总量：只留一个「…」会让模型误以为实录就是全文
+          text = `${cut.text}… (truncated, ${cut.total} chars total)`
+        }
+      }
+      lines.push(`[${formatHM(msg.ts, opts.timezone)}] ${msg.role}: ${text}`)
+    }
+  }
+  // 对齐 fs read 的续读约定：footer 直接给出下一条 offset
+  lines.push('', to < total
+    ? `(Showing messages ${opts.offset}-${to} of ${total}. Use offset=${to + 1} to continue.)`
+    : `(End of transcript - total ${total} messages)`)
   return appendSkipped(lines.join('\n'), result)
 }
 

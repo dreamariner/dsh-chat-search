@@ -97,3 +97,84 @@ describe('scanChatHistory', () => {
     expect(r.sessions.map((s) => s.id)).toEqual(['session-bbb'])
   })
 })
+
+describe('mtime 剪枝与单调性快路径', () => {
+  const SESSIONS = {
+    'sess-old': [userMsg(T0 - 10 * H, '很旧')],
+    'sess-active': [userMsg(T0, '窗内'), assistantMsg(T0 + 1, '在')],
+  }
+
+  /** 记录 readSession 调用次数的假服务，用于断言「剪枝真的省了读取」。 */
+  function countingService(sessions: Record<string, FakeEvent[]>): SessionQueryService & { reads: string[] } {
+    const reads: string[] = []
+    return {
+      reads,
+      async listSessions() {
+        return Object.keys(sessions).map((id) => ({ header: { id } }))
+      },
+      async readSession(id: string) {
+        reads.push(id)
+        return { session: { id }, events: sessions[id] as unknown as SessionEventView[] }
+      },
+    }
+  }
+
+  it('mtime 早于窗口起点的会话整段跳过，不调用 readSession', async () => {
+    const svc = countingService(SESSIONS)
+    const mtimeOf = new Map([['sess-old', T0 - H], ['sess-active', T0 + H]])
+    const r = await scanChatHistory(svc, { since: T0, until: T0 + 10 * H, mtimeOf })
+    expect(svc.reads).toEqual(['sess-active'])
+    expect(r.pruned).toBe(1)
+    expect(r.sessions.map((s) => s.id)).toEqual(['sess-active'])
+  })
+
+  it('mtime 等于窗口起点时不剪枝（上界包含边界）', async () => {
+    const svc = countingService(SESSIONS)
+    const mtimeOf = new Map([['sess-old', T0], ['sess-active', T0 + H]])
+    const r = await scanChatHistory(svc, { since: T0, until: T0 + 10 * H, mtimeOf })
+    expect(r.pruned).toBe(0)
+    expect(svc.reads).toContain('sess-old')
+  })
+
+  it('没有 mtime 的会话照常读取（索引缺失 = 不剪枝）', async () => {
+    const svc = countingService(SESSIONS)
+    const r = await scanChatHistory(svc, { since: T0, until: T0 + 10 * H, mtimeOf: new Map() })
+    expect(svc.reads.sort()).toEqual(['sess-active', 'sess-old'])
+    expect(r.pruned).toBe(0)
+  })
+
+  it('时间单调时越过 until 即停止，后续事件不参与解析', async () => {
+    let touchedLate = 0
+    const late = {
+      type: 'user/message',
+      time: T0 + 100 * H,
+      get data() { touchedLate++; return { source: { kind: 'user' }, content: [{ type: 'text', text: '不该被读到' }] } },
+    }
+    const svc: SessionQueryService = {
+      async listSessions() { return [{ header: { id: 's1' } }] },
+      async readSession() {
+        return { session: { id: 's1' }, events: [userMsg(T0, '窗内'), late] as unknown as SessionEventView[] }
+      },
+    }
+    const r = await scanChatHistory(svc, { since: T0, until: T0 + H })
+    expect(texts(r.sessions[0].messages)).toEqual(['窗内'])
+    expect(touchedLate).toBe(0) // break 发生在读 data 之前
+  })
+
+  it('时间非单调时退回全量过滤，不丢窗内消息', async () => {
+    const svc: SessionQueryService = {
+      async listSessions() { return [{ header: { id: 's1' } }] },
+      async readSession() {
+        return {
+          session: { id: 's1' },
+          events: [
+            userMsg(T0 + 50 * H, '先出现但时间晚'), // 逆序：后面还有窗内消息
+            userMsg(T0, '窗内第一条'),
+          ] as unknown as SessionEventView[],
+        }
+      },
+    }
+    const r = await scanChatHistory(svc, { since: T0, until: T0 + H })
+    expect(texts(r.sessions[0].messages)).toEqual(['窗内第一条'])
+  })
+})
