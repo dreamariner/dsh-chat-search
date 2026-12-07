@@ -14,7 +14,7 @@ Time-window chat transcript search over DSH session history（由 create-dsh-plu
 | `start` / `end` | 无 | 窗口端点，半开区间 `[start, end)`；`YYYY-MM-DD` 或 `YYYY-MM-DD HH:mm`（按配置时区解释），带时区后缀的 ISO 按后缀解析；`end` 缺省回落 now，`start` 缺省回落 `now - hours` |
 | `session_id` | 无 | 会话 id 子串过滤，纯过滤项，可与时间参数自由组合 |
 | `offset` | 1 | 起始消息序号（1 基）。所有会话按输出顺序展平后计数，续读用 footer 给出的 offset |
-| `limit` | 200 | 一页最大消息条数（夹在配置 `maxLimit` 内） |
+| `limit` | 100 | 一页最大消息条数（夹在配置 `maxLimit` 内） |
 | `full_text` | false | 单条消息输出全文，不做截断。只在精确措辞重要时用，长回复会显著增加上下文占用 |
 
 ### 分页
@@ -22,7 +22,7 @@ Time-window chat transcript search over DSH session history（由 create-dsh-plu
 输出末尾恒有一行 footer，与 DSH `read` 工具的续读约定同款：
 
 ```
-(Showing messages 1-200 of 470. Use offset=201 to continue.)
+(Showing messages 1-100 of 470. Use offset=101 to continue.)
 (End of transcript - total 470 messages)
 ```
 

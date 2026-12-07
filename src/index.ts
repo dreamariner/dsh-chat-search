@@ -20,7 +20,8 @@ export const name = 'dsh-chat-search'
 export const inject = ['tools', 'sessionQuery', 'sessionPersistence']
 export { Config }
 
-const DEFAULT_LIMIT = 200
+/** 一页默认输出条数：100 条 slim 消息约 1.5 万字符，留足上下文余量。 */
+const DEFAULT_LIMIT = 100
 
 /** 本插件用到的服务面（窄化：只声明用到的成员，cordis 的 Context 类型很宽）。 */
 interface ToolsService {
