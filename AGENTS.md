@@ -15,14 +15,15 @@
 
 ```
 ├── src/                # 源码
-├── tests/              # 自守护栏测试（bundle 形态 / client 边界 / 导入纪律）
-├── scripts/            # 项目共用：profile-add / lib/manifest-deps（host 另有 dev-hmr）
+├── tests/              # 自守护栏测试（bundle 形态 / 导入纪律 / 窗口 / 扫描 / 渲染 / mtime 索引）
 ├── locale/             # 展示元数据（Plugin Manager / Settings 在不激活插件时经 exports 读取）
 ├── icon.svg            # 插件图标（聊天气泡 + 右下角搜索放大镜，透明底青蓝渐变，与 dsh-web-search-minimax 图标同一设计语言）
 ├── cordis.patch.yml    # 自挂载 bundle 的配置层
 ├── lib/                # 构建产物（不入库）
 └── package.json        # manifest（files / exports / dsh 键）
 ```
+
+> `scripts/` 已于 2026-11-22 迁到 `@dreamariner/dsh-ctl`（profile-add / 实例管理 / dev-hmr 全走它的子命令），本仓不再有该目录。
 
 ## 形态速记
 
@@ -54,6 +55,7 @@ pnpm dsh:probe      # 连实例验证本插件装载且 active（pluginInventory
 - **发布面不含 src**：`files` 白名单与 `exports` 都不带源码；`./src/*` 是官方 client 包的 monorepo 内约定，独立发行插件无人消费。
 - **DSH 版本锚以 `package.json` 为唯一事实源**：`engines.dsh` 与 `dshVersion` 两处必须一致，升级时同改，本文件不复述具体版本号（复述必然漂移：曾写过 rc.1 而 manifest 早已到 rc.5）。当前值用 `grep -E '"(dsh|dshVersion)"' package.json` 查。
 - **依赖决策表**：peer = 外置（宿主供给同一实例，运行期共享）；dependencies = 内联自带；devDependencies = 只许 `import type`。唯一事实源是 `package.json`（`@dreamariner/dsh-ctl/manifest-deps` 派生 tsdown 三件套），源码导入纪律由 `tests/import-guard.spec.ts` 机械执行。
+- **`js-yaml` + `@types/js-yaml` 是测试专用依赖**：`tests/bundle-shape.spec.ts` 用它在解析层面断言 `cordis.patch.yml` 的自挂载行。**不得为了「零依赖」把它删掉改成正则**：正则对「注释掉的挂载行」（假绿）与「行尾注释」（假红）都会误判，而该测试的全部价值就是防插件静默消失（2026-12-07 审计实测两种误判）。
 - **schemastery 双声明**：peer（与宿主共享实例）+ dev（精确钉本仓 typecheck），缺一会装出两份实例。
 - **cordis 只许 `import type { Context }`**：dev 钉版仅服务 typecheck。值导入前必须先把 cordis 升进 peerDependencies，否则 alwaysBundle 会把它内联进产物，运行期出现第二份 cordis 实例（作用域与注册表不跨副本共享，插件静默失灵；教训源自早期插件仓的实测事故（2026-10-22）），导入护栏会拦。
 - **实例固定经 `pnpm dsh:start` 启动**：打包版要带 `--inspect` 才有 inspector，Dock 直启的实例 stop / restart 管不了；启动前构建门失败会阻断（lib 不入库，没有旧产物可跑）。

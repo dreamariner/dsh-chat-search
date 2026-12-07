@@ -105,12 +105,13 @@ src/index.ts        宿主半边入口（apply + inject + Config；注册 chat_s
 src/config.ts       配置 schema（schemastery，peer 共享宿主实例）
 src/window.ts       时间窗解析（时区解释、start/end 优先级）
 src/session-query.ts  ctx.sessionQuery 的结构化视图与运行时守卫
-src/scan.ts         全会话扫描与 slim 对话提取（真人发言过滤）
-src/format.ts       实录渲染（时区呈现、截断、空窗口文案）
+src/persistence.ts  ctx.sessionPersistence 的结构化视图 + mtime 索引（扫描剪枝依据）
+src/scan.ts         全会话扫描与 slim 对话提取（真人发言过滤、mtime 剪枝、单调性快路径）
+src/format.ts       实录渲染（时区呈现、截断、分页 footer、空窗口文案）
 cordis.patch.yml    自挂载 bundle patch
 locale/*.json       展示元数据（meta.title / meta.description）
 icon.svg            插件图标（≤ 256 KiB）
-tests/              bundle 形态守卫 / 窗口 / 扫描 / 渲染用例
+tests/              bundle 形态守卫 / 窗口 / 扫描 / 渲染 / mtime 索引用例
 @dreamariner/dsh-ctl/manifest-deps  依赖策略单一来源（不变式 I1/I2，tsdown 配置引用）
 ```
 
