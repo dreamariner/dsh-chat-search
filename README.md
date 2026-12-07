@@ -13,11 +13,28 @@ Time-window chat transcript search over DSH session history（由 create-dsh-plu
 | `hours` | 配置 `defaultHours`（24） | 滚动时间窗；`start`/`end` 任一给出时忽略 |
 | `start` / `end` | 无 | 窗口端点，半开区间 `[start, end)`；`YYYY-MM-DD` 或 `YYYY-MM-DD HH:mm`（按配置时区解释），带时区后缀的 ISO 按后缀解析；`end` 缺省回落 now，`start` 缺省回落 `now - hours` |
 | `session_id` | 无 | 会话 id 子串过滤，纯过滤项，可与时间参数自由组合 |
-| `limit` | 200 | 最大输出消息条数（夹在配置 `maxLimit` 内），截断时输出截断标记 |
+| `offset` | 1 | 起始消息序号（1 基）。所有会话按输出顺序展平后计数，续读用 footer 给出的 offset |
+| `limit` | 200 | 一页最大消息条数（夹在配置 `maxLimit` 内） |
+| `full_text` | false | 单条消息输出全文，不做截断。只在精确措辞重要时用，长回复会显著增加上下文占用 |
 
-配置项：`timezone`（默认 `Asia/Shanghai`，同时用于无后缀入参解释与时间戳渲染）、`defaultHours`（默认 24）、`maxLimit`（默认 2000）。
+### 分页
 
-性能特征：每次调用遍历并回放校验全部会话日志（`listSessions` + 逐会话 `readSession`），耗时随会话总量增长（实测 518 会话 / 210MB 日志约 20s），工具超时 120s。若需要关键词全文检索，用宿主自带的会话检索（`ctx.sessionQuery` 的 `searchSessions`/`searchEvents`，需挂载 FTS 后端），本工具专注无关键词的时间窗实录。
+输出末尾恒有一行 footer，与 DSH `read` 工具的续读约定同款：
+
+```
+(Showing messages 1-200 of 470. Use offset=201 to continue.)
+(End of transcript - total 470 messages)
+```
+
+续读时把 footer 给的 `offset` 带回去，**并原样重复时间窗口参数**（`offset` 只在同一窗口内有效：滚动窗的 `now` 在动，不重复窗口就会读到漂移后的结果集）。`offset` 超出窗口内总数时直接报错，不静默返回空页。
+
+单条消息默认截断到 `maxMessageLength` 码点（默认 500），截断时标记带原文总长（`… (truncated, 3240 chars total)`），便于判断是否需要回原会话读全文。切分按码点进行，不会切坏 emoji 等增补平面字符。
+
+配置项：`timezone`（默认 `Asia/Shanghai`，同时用于无后缀入参解释与时间戳渲染）、`defaultHours`（默认 24）、`maxLimit`（默认 2000）、`maxMessageLength`（默认 500）。
+
+性能特征：解析成本只落在「窗口期内有活动的会话」上（mtime 剪枝），不再随会话总量线性增长。剪枝依据经全量实测验证（本机 545 会话 / 122711 事件）：事件时间跨文件零逆序，文件 mtime 恒 ≥ 最后事件时间（最小 slack 0 ms），故 `mtime < 窗口起点` 可整段跳过。实测 24h 窗口下需真读的文件从 545 个降到 2 个（字节量降 89.6%），1h 窗口降到 0 个。工具超时 120s 不变。若需要关键词全文检索，用宿主自带的会话检索（`ctx.sessionQuery` 的 `searchSessions`/`searchEvents`，需挂载 FTS 后端），本工具专注无关键词的时间窗实录。
+
+**不缓存**：每次调用都重新扫描会话日志，不保留跨调用的消息缓存，也不落任何索引或派生存储。会话在持续追加，唯一的变更信号（`SessionPersistenceSnapshot.revision`）只能回答「变没变」、答不了「哪一段变了」，一旦失效判断有偏差就会返回错的历史。宁可慢，不给可能过时的答案（2026-12-06 裁定，见 [AGENTS.md](AGENTS.md) 红线）。mtime 剪枝是无状态的只读判断，不属于缓存：每次调用都重新 stat、重新读取，不跨调用复用任何解析结果。
 
 ## 安装
 
