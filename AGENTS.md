@@ -56,6 +56,7 @@ pnpm dsh:probe      # 连实例验证本插件装载且 active（pluginInventory
 - **DSH 版本锚以 `package.json` 为唯一事实源**：`engines.dsh` 与 `dshVersion` 两处必须一致，升级时同改，本文件不复述具体版本号（复述必然漂移：曾写过 rc.1 而 manifest 早已到 rc.5）。当前值用 `grep -E '"(dsh|dshVersion)"' package.json` 查。
 - **依赖决策表**：peer = 外置（宿主供给同一实例，运行期共享）；dependencies = 内联自带；devDependencies = 只许 `import type`。唯一事实源是 `package.json`（`@dreamariner/dsh-ctl/manifest-deps` 派生 tsdown 三件套），源码导入纪律由 `tests/import-guard.spec.ts` 机械执行。
 - **`js-yaml` + `@types/js-yaml` 是测试专用依赖**：`tests/bundle-shape.spec.ts` 用它在解析层面断言 `cordis.patch.yml` 的自挂载行。**不得为了「零依赖」把它删掉改成正则**：正则对「注释掉的挂载行」（假绿）与「行尾注释」（假红）都会误判，而该测试的全部价值就是防插件静默消失（2026-12-07 审计实测两种误判）。
+- **配置键护栏靠手写 `KNOWN_KEYS`，不是 schemastery**：schemastery 的值校验很严（类型 / min / step / 根类型），但对**未知键静默通过**并原样保留在返回值里，拼错一个字母（`defaultHour` vs `defaultHours`）就等于配置不生效且无任何提示；容器 schema 不暴露 `properties`，宿主 loader 也不拒绝未知键。故新增配置项必须三处同步：`ChatSearchConfig` 接口、`Config` schema、`KNOWN_KEYS` 数组。`tests/config.spec.ts` 有一条断言锁「`Object.keys(解析结果) === KNOWN_KEYS`」，漏更新会红灯。
 - **schemastery 双声明**：peer（与宿主共享实例）+ dev（精确钉本仓 typecheck），缺一会装出两份实例。
 - **cordis 只许 `import type { Context }`**：dev 钉版仅服务 typecheck。值导入前必须先把 cordis 升进 peerDependencies，否则 alwaysBundle 会把它内联进产物，运行期出现第二份 cordis 实例（作用域与注册表不跨副本共享，插件静默失灵；教训源自早期插件仓的实测事故（2026-10-22）），导入护栏会拦。
 - **实例固定经 `pnpm dsh:start` 启动**：打包版要带 `--inspect` 才有 inspector，Dock 直启的实例 stop / restart 管不了；启动前构建门失败会阻断（lib 不入库，没有旧产物可跑）。

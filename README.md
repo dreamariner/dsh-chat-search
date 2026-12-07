@@ -32,6 +32,8 @@ Time-window chat transcript search over DSH session history（由 create-dsh-plu
 
 配置项：`timezone`（默认 `Asia/Shanghai`，同时用于无后缀入参解释与时间戳渲染）、`defaultHours`（默认 24）、`maxLimit`（默认 2000）、`maxMessageLength`（默认 500）。
 
+**配置键必须精确匹配**，写错键名会在装载期直接报错并列出可用键（例如 `defaultHour: 12` 会得到 `配置含未知键：defaultHour；可用键：timezone, defaultHours, maxLimit, maxMessageLength`）。之所以宁可直接失败：schemastery 对未知键是静默通过的，拼错一个字母就会让配置不生效且毫无提示。
+
 性能特征：解析成本只落在「窗口期内有活动的会话」上（mtime 剪枝），不再随会话总量线性增长。剪枝依据经全量实测验证（本机 545 会话 / 122711 事件）：事件时间跨文件零逆序，文件 mtime 恒 ≥ 最后事件时间（最小 slack 0 ms），故 `mtime < 窗口起点` 可整段跳过。实测 24h 窗口下需真读的文件从 545 个降到 2 个（字节量降 89.6%），1h 窗口降到 0 个。工具超时 120s 不变。若需要关键词全文检索，用宿主自带的会话检索（`ctx.sessionQuery` 的 `searchSessions`/`searchEvents`，需挂载 FTS 后端），本工具专注无关键词的时间窗实录。
 
 **不缓存**：每次调用都重新扫描会话日志，不保留跨调用的消息缓存，也不落任何索引或派生存储。会话在持续追加，唯一的变更信号（`SessionPersistenceSnapshot.revision`）只能回答「变没变」、答不了「哪一段变了」，一旦失效判断有偏差就会返回错的历史。宁可慢，不给可能过时的答案（2026-12-06 裁定，见 [AGENTS.md](AGENTS.md) 红线）。mtime 剪枝是无状态的只读判断，不属于缓存：每次调用都重新 stat、重新读取，不跨调用复用任何解析结果。

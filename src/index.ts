@@ -54,7 +54,7 @@ function assertPositive(name: string, value: number | undefined): void {
 
 export function apply(ctx: Context, rawConfig?: Partial<ChatSearchConfig> | null): void {
   // patch 里没有 config 时 YAML 会解析出 null，默认参数只对 undefined 生效，故显式兜底
-  const config = resolveConfig(Config, rawConfig ?? {}, name)
+  const config = resolveConfig(Config, rawConfig ?? {}, name, KNOWN_KEYS)
   const log = (...args: unknown[]): void => { ctx.logger?.info?.(`[${name}]`, ...args) }
 
   const tools = (ctx as unknown as { tools?: ToolsService }).tools
