@@ -50,7 +50,7 @@
     "access": "public"
   },
   "engines": {
-    "dsh": ">=0.2.2-rc.5 <0.3.0-0"
+    "dsh": ">=0.3.0-rc.1 <0.4.0-0"
   },
   "dsh": {
     "bundle": {
@@ -58,11 +58,11 @@
     }
   },
   "peerDependencies": {
-    "@deepseek-ai/schemastery": ">=3.19.0 <4.0.0-0"
+    "@deepseek-ai/schemastery": ">=3.20.0 <4.0.0-0"
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "4.1.0",
-    "@deepseek-ai/schemastery": "3.19.0",
+    "@deepseek-ai/cordis": "4.2.0",
+    "@deepseek-ai/schemastery": "3.20.0",
     "@dreamariner/dsh-ctl": "^0.7.1",
     "@types/js-yaml": "^4.0.9",
     "@types/node": "^24",
@@ -72,5 +72,5 @@
     "vitest": "^5.0.3"
   },
   "packageManager": "pnpm@11.29.0",
-  "dshVersion": "0.2.2-rc.5"
+  "dshVersion": "0.3.0-rc.1"
 }
