@@ -7,7 +7,7 @@ const TZ = 'Asia/Shanghai'
 const T0 = Date.parse('2026-06-27T18:00:00Z') // 2026-06-28 02:00 +08:00
 
 function result(sessions: ScanResult['sessions'], skipped: ScanResult['skipped'] = []): ScanResult {
-  return { sessions, skipped, pruned: 0 }
+  return { sessions, skipped, pruned: 0, subagents: 0 }
 }
 
 const BASE = {

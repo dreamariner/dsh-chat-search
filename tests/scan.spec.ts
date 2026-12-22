@@ -178,3 +178,112 @@ describe('mtime 剪枝与单调性快路径', () => {
     expect(texts(r.sessions[0].messages)).toEqual(['窗内第一条'])
   })
 })
+
+describe('活会话、子代理与 fork 继承前缀', () => {
+  it('活会话（live: true）不参与 mtime 剪枝，即使索引里 mtime 早于窗口起点', async () => {
+    const reads: string[] = []
+    const svc: SessionQueryService = {
+      async listSessions() {
+        return [
+          { header: { id: 'live-1' }, live: true, persisted: true },
+          { header: { id: 'cold-old' }, live: false, persisted: true },
+        ]
+      },
+      async readSession(id: string) {
+        reads.push(id)
+        return { session: { id }, events: [userMsg(T0 + 1, '内存里刚说的话')] as unknown as SessionEventView[] }
+      },
+    }
+    const mtimeOf = new Map([['live-1', T0 - 10 * H], ['cold-old', T0 - 10 * H]])
+    const r = await scanChatHistory(svc, { since: T0, until: T0 + 10 * H, mtimeOf })
+    expect(reads).toEqual(['live-1'])
+    expect(r.pruned).toBe(1)
+    expect(texts(r.sessions[0].messages)).toEqual(['内存里刚说的话'])
+  })
+
+  it('origin=subagent 的会话整段跳过，不调用 readSession，计数进 subagents', async () => {
+    const reads: string[] = []
+    const svc: SessionQueryService = {
+      async listSessions() {
+        return [
+          { header: { id: 'main' } },
+          { header: { id: 'child', origin: 'subagent', delegationDepth: 1 } },
+        ]
+      },
+      async readSession(id: string) {
+        reads.push(id)
+        return { session: { id }, events: [userMsg(T0 + 1, '子代理任务')] as unknown as SessionEventView[] }
+      },
+    }
+    const r = await scanChatHistory(svc, { since: T0, until: T0 + 10 * H })
+    expect(reads).toEqual(['main'])
+    expect(r.subagents).toBe(1)
+    expect(r.sessions.map((s) => s.id)).toEqual(['main'])
+  })
+
+  it('seeded 会话只取 inheritedEventCount 之后的自有事件，继承前缀不重复计入', async () => {
+    const svc: SessionQueryService = {
+      async listSessions() { return [{ header: { id: 'fork-child', isSeeded: true, origin: 'side' } }] },
+      async readSession() {
+        return {
+          session: { id: 'fork-child', isSeeded: true },
+          inheritedEventCount: 2,
+          events: [
+            userMsg(T0 + 1, '父会话的问题'),
+            assistantMsg(T0 + 2, '父会话的回答'),
+            userMsg(T0 + 3, '子会话自己问的'),
+            assistantMsg(T0 + 4, '子会话自己的回答'),
+          ] as unknown as SessionEventView[],
+        }
+      },
+    }
+    const r = await scanChatHistory(svc, { since: T0, until: T0 + 10 * H })
+    expect(texts(r.sessions[0].messages)).toEqual(['子会话自己问的', '子会话自己的回答'])
+  })
+
+  it('inheritedEventCount 缺失或超出事件数时安全退化为从头读 / 视为空', async () => {
+    const svcMissing: SessionQueryService = {
+      async listSessions() { return [{ header: { id: 's1' } }] },
+      async readSession() {
+        return { session: { id: 's1' }, events: [userMsg(T0 + 1, '普通消息')] as unknown as SessionEventView[] }
+      },
+    }
+    const r1 = await scanChatHistory(svcMissing, { since: T0, until: T0 + 10 * H })
+    expect(texts(r1.sessions[0].messages)).toEqual(['普通消息'])
+
+    const svcBeyond: SessionQueryService = {
+      async listSessions() { return [{ header: { id: 's2', isSeeded: true } }] },
+      async readSession() {
+        return { session: { id: 's2' }, inheritedEventCount: 99, events: [userMsg(T0 + 1, '继承的')] as unknown as SessionEventView[] }
+      },
+    }
+    const r2 = await scanChatHistory(svcBeyond, { since: T0, until: T0 + 10 * H })
+    expect(r2.sessions).toEqual([])
+  })
+
+  it('signal 已中止时 scanChatHistory 直接抛错', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    const svc: SessionQueryService = {
+      async listSessions() { return [{ header: { id: 's1' } }] },
+      async readSession() { return { session: { id: 's1' }, events: [] } },
+    }
+    await expect(scanChatHistory(svc, {
+      since: T0, until: T0 + 10 * H, signal: controller.signal,
+    })).rejects.toThrow()
+  })
+
+  it('扫描中 signal 中止时抛错，不返回部分结果', async () => {
+    const controller = new AbortController()
+    const svc: SessionQueryService = {
+      async listSessions() { return [{ header: { id: 'first' } }, { header: { id: 'second' } }] },
+      async readSession(id: string) {
+        if (id === 'first') controller.abort()
+        return { session: { id }, events: [userMsg(T0 + 1, '内容')] as unknown as SessionEventView[] }
+      },
+    }
+    await expect(scanChatHistory(svc, {
+      since: T0, until: T0 + 10 * H, signal: controller.signal,
+    })).rejects.toThrow()
+  })
+})

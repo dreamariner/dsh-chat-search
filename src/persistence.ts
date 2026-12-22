@@ -11,6 +11,11 @@
 //   · POSIX 语义上任何写入都会推进 mtime，故「mtime 早于窗口起点」蕴含
 //     「全部事件都早于窗口起点」，可以整段跳过
 //
+// 后端边界：mtime 是「单会话单文件」的性质，只对 JSONL 这类按会话落盘的后端
+// 成立。索引只收录 `location.kind === 'jsonl'` 的条目；SQLite 等其它后端不返回
+// 按会话文件，自动退化为全读不剪枝。剪枝前还要由扫描层确认会话不是 live（活会话
+// 的内存事件可能尚未 flush，文件 mtime 会滞后）。
+//
 // 与 session-query.ts 同款纪律：宿主运行时的数据形状用结构化类型钉住，不 import
 // 上游包本体，插件运行期依赖面只有 schemastery。
 
@@ -79,18 +84,26 @@ export async function buildMtimeIndex(
   svc: SessionPersistenceService,
   opts: MtimeIndexOptions,
 ): Promise<Map<string, number>> {
-  const snapshots = await svc.list(opts.signal === undefined ? undefined : { signal: opts.signal })
+  const signal = opts.signal
+  signal?.throwIfAborted()
+  const snapshots = await svc.list(signal === undefined ? undefined : { signal })
+  signal?.throwIfAborted()
   const index = new Map<string, number>()
   await mapLimit(snapshots, opts.concurrency ?? 16, async (snapshot) => {
-    if (opts.signal?.aborted === true) return
-    const path = snapshot.location?.path
-    if (path === undefined) return
+    // 中止后不再领新任务，但在途 stat 自然结束；全部 worker 收尾后由下方统一抛错，
+    // 满足 ToolDefinition 「自有工作静默后再 settle」的取消契约。
+    if (signal?.aborted === true) return
+    // 只有按会话落盘的 JSONL artifact 才能用文件 mtime 当单会话时间上界；
+    // 其它 location.kind（或没有 location 的 pending）一律不收录。
+    const location = snapshot.location
+    if (location === undefined || location.kind !== 'jsonl') return
     try {
-      const stat = await opts.stat(path)
+      const stat = await opts.stat(location.path)
       if (Number.isFinite(stat.mtimeMs)) index.set(snapshot.header.id, stat.mtimeMs)
     } catch {
       // 文件被删除 / 权限不足：不进索引，扫描阶段退化为不剪枝
     }
   })
+  signal?.throwIfAborted()
   return index
 }

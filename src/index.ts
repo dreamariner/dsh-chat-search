@@ -23,6 +23,11 @@ export { Config }
 /** 一页默认输出条数：100 条 slim 消息约 1.5 万字符，留足上下文余量。 */
 const DEFAULT_LIMIT = 100
 
+/** 工具执行上下文的最小视图：只关心取消信号。 */
+interface ToolRunContextView {
+  signal?: AbortSignal
+}
+
 /** 本插件用到的服务面（窄化：只声明用到的成员，cordis 的 Context 类型很宽）。 */
 interface ToolsService {
   register(tool: {
@@ -30,7 +35,7 @@ interface ToolsService {
     description: string
     parameters: Record<string, unknown>
     output: { schema: { type: string }; render: (args: unknown, value: unknown) => Array<{ type: 'text'; text: string }> }
-    execute: (args: unknown) => Promise<string>
+    execute: (args: unknown, exec?: ToolRunContextView) => Promise<string>
     timeoutMs?: number
     isConcurrencySafe?: () => boolean
     presentCall?: (args: unknown) => { card: string; kind: string; title: string; rawInput?: unknown }
@@ -106,7 +111,9 @@ export function apply(ctx: Context, rawConfig?: Partial<ChatSearchConfig> | null
         : `last ${a.hours ?? config.defaultHours}h`
       return { card: 'generic', kind: 'search', title: 'Search chat history', rawInput }
     },
-    execute: async (rawArgs: unknown) => {
+    execute: async (rawArgs: unknown, exec?: ToolRunContextView) => {
+      const signal = exec?.signal
+      signal?.throwIfAborted()
       const args = (rawArgs ?? {}) as ChatSearchArgs
       if (typeof args.hours !== 'undefined') assertPositive('hours', args.hours)
       if (typeof args.limit !== 'undefined') assertPositive('limit', args.limit)
@@ -125,15 +132,17 @@ export function apply(ctx: Context, rawConfig?: Partial<ChatSearchConfig> | null
       const window = resolveWindow(args, config.timezone, config.defaultHours)
       const limit = Math.min(Math.floor(args.limit ?? DEFAULT_LIMIT), config.maxLimit)
       // mtime 剪枝索引：拿不到或不支持的会话不进索引，扫描阶段退化为全读
-      const mtimeOf = await buildMtimeIndex(sessionPersistence, { stat })
+      const mtimeOf = await buildMtimeIndex(sessionPersistence, { stat, ...(signal !== undefined ? { signal } : {}) })
       const result = await scanChatHistory(sessionQuery, {
         since: window.since,
         until: window.until,
         ...(args.session_id !== undefined ? { sessionId: args.session_id } : {}),
+        ...(signal !== undefined ? { signal } : {}),
         mtimeOf,
       })
       log(`chat_search：窗口 ${new Date(window.since).toISOString()} → ${new Date(window.until).toISOString()}，`
-        + `mtime 剪枝 ${result.pruned} 个会话，命中 ${result.sessions.length} 个，跳过 ${result.skipped.length} 个`)
+        + `mtime 剪枝 ${result.pruned} 个会话，子代理跳过 ${result.subagents} 个，`
+        + `命中 ${result.sessions.length} 个，跳过 ${result.skipped.length} 个`)
       return renderTranscripts(result, {
         timezone: config.timezone,
         limit,

@@ -54,7 +54,7 @@ describe('bundle 形态自守', () => {
   })
 
   it('patch 与运行时文件都在 files 白名单里（漏了 = npm 包里没有，装完是空壳）', () => {
-    for (const f of ['cordis.patch.yml', 'lib', 'locale', 'icon.svg']) {
+    for (const f of ['cordis.patch.yml', 'lib', 'locale', 'icon.svg', 'README.md', 'CHANGELOG.md', 'LICENSE']) {
       expect(pkg.files, `files 白名单必须收录 ${f}`).toContain(f)
     }
   })

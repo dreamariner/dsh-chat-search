@@ -23,18 +23,35 @@ export interface SessionEventView {
     source?: { kind?: string }
     content?: ContentBlockView[]
     message?: { content?: ContentBlockView[] }
+    /** `session/end-seed` 继承前缀标记用；`true` 表示 fork 继承的边界。 */
+    inherited?: boolean
   }
+}
+
+/** 会话 header 的最小视图（origin / delegationDepth / isSeeded 用于区分主会话与子代理/fork）。 */
+export interface SessionHeaderView {
+  id: string
+  createdAt?: number
+  origin?: string
+  delegationDepth?: number
+  isSeeded?: boolean
 }
 
 /** readSession 返回的最小视图。 */
 export interface SessionLogView {
-  session: { id: string; createdAt?: number }
+  session: SessionHeaderView
+  /** fork 继承前缀的事件数；自该下标起才是子会话自己的事件。 */
+  inheritedEventCount?: number
   events: SessionEventView[]
 }
 
 /** listSessions 返回的最小视图。 */
 export interface SessionRecordView {
-  header: { id: string }
+  header: SessionHeaderView
+  /** 仍在 ctx.sessions 中运行的活会话。 */
+  live?: boolean
+  /** 当前持久化后端可见（含已创建未落盘）。 */
+  persisted?: boolean
 }
 
 /** 本插件消费的 ctx.sessionQuery 服务面。 */

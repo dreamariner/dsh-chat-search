@@ -60,7 +60,7 @@ issue 001 的 `limit` 是单向截断，截断标记只写 `… (truncated at 20
 
 - [x] `pnpm test && pnpm typecheck` 全绿（38 用例，新增 4 条：footer 续读指令、完整读完 end 标记、跨会话展平 offset、会话被切开时的区间头部；越界抛错并入用例）
 - [x] `pnpm build` 通过（lib/index.js 14.28 kB）
-- [x] README 增「分页」小节（footer 形态 + 重复窗口参数的纪律）；wiki 变更日志留行
+- [x] README 增「分页」小节（footer 形态 + 重复窗口参数的纪律）；CHANGELOG 留行
 
 ## 依赖
 

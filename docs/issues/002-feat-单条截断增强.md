@@ -53,7 +53,7 @@ issue 001 落地的 `chat_search` 对单条消息硬编码截断 500 字（`src/
 
 - [x] `pnpm test && pnpm typecheck` 全绿（34 用例，新增 4 条：可配上限、full_text 全文、恰好等于上限不截断、码点安全切分）
 - [x] `pnpm build` 通过（lib/index.js 13.04 kB）
-- [x] README 参数表与配置项同步；wiki 变更日志留行
+- [x] README 参数表与配置项同步；CHANGELOG 留行
 
 ## 依赖
 

@@ -22,6 +22,50 @@ describe('buildMtimeIndex', () => {
     expect(index.size).toBe(0)
   })
 
+  it('非 jsonl 的 location（如 sqlite 共享库）不进索引（mtime 不是单会话上界）', async () => {
+    const index = await buildMtimeIndex(svc([
+      { header: { id: 'db' }, location: { kind: 'sqlite', path: '/p/sessions.db' } },
+      { header: { id: 'ok' }, location: { kind: 'jsonl', path: '/p/ok.jsonl' } },
+    ]), { stat: async () => ({ mtimeMs: 1 }) })
+    expect([...index.keys()]).toEqual(['ok'])
+  })
+
+  it('signal 已中止时抛错（不启动 stat）', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    await expect(buildMtimeIndex(svc([
+      { header: { id: 'a' }, location: { kind: 'jsonl', path: '/p/a.jsonl' } },
+    ]), { stat: async () => ({ mtimeMs: 1 }), signal: controller.signal })).rejects.toThrow()
+  })
+
+  it('signal 中止时等待在途 stat 收尾后再抛错（不提前 settle）', async () => {
+    const controller = new AbortController()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    let settled = false
+    const p = buildMtimeIndex(svc([
+      { header: { id: 'a' }, location: { kind: 'jsonl', path: '/p/a.jsonl' } },
+      { header: { id: 'b' }, location: { kind: 'jsonl', path: '/p/b.jsonl' } },
+    ]), {
+      concurrency: 2,
+      signal: controller.signal,
+      stat: async (path) => {
+        if (path.endsWith('a.jsonl')) {
+          controller.abort()
+          await gate
+        }
+        return { mtimeMs: 1 }
+      },
+    })
+    void p.then(() => { settled = true }, () => { settled = true })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(settled).toBe(false)
+    release()
+    await expect(p).rejects.toThrow()
+    await Promise.resolve()
+    expect(settled).toBe(true)
+  })
+
   it('stat 失败（文件已删 / 权限不足）不进索引，不抛错', async () => {
     const index = await buildMtimeIndex(svc([
       { header: { id: 'gone' }, location: { kind: 'jsonl', path: '/p/gone.jsonl' } },

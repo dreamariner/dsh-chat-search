@@ -6,6 +6,10 @@
 //     它们不是人说的话，混进来就是数据污染；
 //   · assistant/message 全收（其 source 固定为模型署名）；
 //   · 只取 text 块，工具调用、reasoning 等一律不进输出；
+//   · origin === 'subagent' 的会话整段跳过：子代理对话是模型委派的工作现场，不是
+//     人的聊天；官方 tool-session-list 同样跳过 subagent；
+//   · fork / side / rewind 等 seeded 会话只取 inheritedEventCount 之后的「自有事件」：
+//     继承前缀属于父会话，全量读会把父会话的对话在窗口里重复统计一遍；
 //   · 单个会话读取失败跳过并留痕，不拖垮整轮扫描（摘要场景崩一次 = 当天记录缺失）。
 
 import type { SessionQueryService } from './session-query.ts'
@@ -32,6 +36,8 @@ export interface ScanResult {
   skipped: SkippedSession[]
   /** 因 mtime 早于窗口起点而整段跳过的会话数（诊断用，不进模型输出）。 */
   pruned: number
+  /** 因 origin === 'subagent' 而整段跳过的会话数（诊断用，不进模型输出）。 */
+  subagents: number
 }
 
 function textOfBlocks(blocks: Array<{ type: string; text?: string }> | undefined): string {
@@ -55,53 +61,81 @@ export interface ScanOptions {
    * persistence.ts 顶部注释），故 `mtime < since` 蕴含「窗口内零消息」，可以
    * 在 readSession 之前整段跳过。反向不成立，`mtime >= since` 照常读取。
    *
-   * 缺省或某会话不在索引里时，该会话不参与剪枝。
+   * 只对非 live 会话生效：活会话的内存事件可能尚未 flush，文件 mtime 滞后，
+   * 不能作为完整上界。缺省或某会话不在索引里时，该会话不参与剪枝。
    */
   mtimeOf?: Map<string, number>
 }
 
 /**
- * 事件时间是否非递减。
+ * 事件时间是否非递减（只检查 start 起的后缀）。
  *
  * 提前终止（读到超窗事件就 break）依赖单调性，而上游未文档承诺这一点，故对每个
  * 会话用一次 O(n) 整数比较先验证：满足才走可 break 的快路径，否则退回全量过滤。
  * 实测 122711 事件零逆序，快路径几乎总是命中；守卫保证上游行为变化时不会静默丢数据。
  */
-function isTimeSorted(events: Array<{ time: number }>): boolean {
-  for (let i = 1; i < events.length; i++) {
+function isTimeSortedFrom(events: Array<{ time: number }>, start: number): boolean {
+  for (let i = start + 1; i < events.length; i++) {
     if (events[i].time < events[i - 1].time) return false
   }
   return true
 }
 
+/** 把 readSession 返回的 inheritedEventCount 夹成合法下标；缺失 / 非整数视作 0。 */
+function inheritedStartIndex(inheritedEventCount: number | undefined, eventCount: number): number {
+  if (typeof inheritedEventCount !== 'number' || !Number.isSafeInteger(inheritedEventCount) || inheritedEventCount <= 0) {
+    return 0
+  }
+  return Math.min(inheritedEventCount, eventCount)
+}
+
 /** 扫描时间窗内的全部会话，返回按首条消息时间升序的实录清单。 */
 export async function scanChatHistory(svc: SessionQueryService, opts: ScanOptions): Promise<ScanResult> {
+  opts.signal?.throwIfAborted()
   const records = await svc.listSessions(opts.signal)
+  opts.signal?.throwIfAborted()
   const skipped: SkippedSession[] = []
   const sessions: SessionTranscript[] = []
   let pruned = 0
+  let subagents = 0
 
   for (const record of records) {
-    if (opts.signal?.aborted === true) break
+    opts.signal?.throwIfAborted()
     const id = record.header.id
     if (opts.sessionId !== undefined && !id.includes(opts.sessionId)) continue
-    // 剪枝：文件最后写入时间早于窗口起点，则全部事件都在窗口之前
-    const mtime = opts.mtimeOf?.get(id)
-    if (mtime !== undefined && mtime < opts.since) {
-      pruned++
+    // 子代理会话是模型委派的执行现场，不是人的聊天；整段跳过
+    if (record.header.origin === 'subagent') {
+      subagents++
       continue
     }
-    let events
+    // 剪枝：文件最后写入时间早于窗口起点，则全部事件都在窗口之前。
+    // 活会话不参与剪枝：内存事件可能尚未 flush，文件不是完整上界。
+    if (record.live !== true) {
+      const mtime = opts.mtimeOf?.get(id)
+      if (mtime !== undefined && mtime < opts.since) {
+        pruned++
+        continue
+      }
+    }
+    let log
     try {
-      events = (await svc.readSession(id)).events
+      log = await svc.readSession(id)
     } catch (err) {
+      opts.signal?.throwIfAborted()
       const reason = err instanceof Error ? err.message : String(err)
       skipped.push({ id, reason })
       continue
     }
-    const sorted = isTimeSorted(events)
+    // 取消必须抛错而不是返回部分结果：readSession 不可取消，读完立刻检查
+    opts.signal?.throwIfAborted()
+    const events = log.events
+    // seeded 会话的继承前缀属于父会话，只从自有事件开始提取，避免窗口内重复统计
+    const start = inheritedStartIndex(log.inheritedEventCount, events.length)
+    if (start >= events.length) continue
+    const sorted = isTimeSortedFrom(events, start)
     const messages: ChatMessage[] = []
-    for (const event of events) {
+    for (let i = start; i < events.length; i++) {
+      const event = events[i]
       if (sorted) {
         // 快路径：时间单调时，越过窗口终点即宣布本会话剩余部分无望
         if (event.time >= opts.until) break
@@ -117,8 +151,9 @@ export async function scanChatHistory(svc: SessionQueryService, opts: ScanOption
     sessions.push({ id, messages })
   }
 
+  opts.signal?.throwIfAborted()
   sessions.sort((a, b) => a.messages[0].ts - b.messages[0].ts)
-  return { sessions, skipped, pruned }
+  return { sessions, skipped, pruned, subagents }
 }
 
 /** 从一个原始事件提取 slim 消息；与对话无关的事件返回 null。 */
